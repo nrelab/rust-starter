@@ -3,12 +3,16 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
   workflow_dispatch:
 
+# Least-privilege permissions by default.
 permissions:
   contents: read
 
+# Cancel outdated workflow runs for the same branch or PR.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -17,29 +21,73 @@ jobs:
   quality:
     name: Format, lint, test, release build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
     steps:
-      - name: Checkout
+      # --------------------------------------------------
+      # Checkout
+      # --------------------------------------------------
+      - name: Checkout repository
         uses: actions/checkout@v7
-      - name: Configure environment
-        uses: ./.github/actions/setup-environment
-      - name: Setup Rust
-        uses: ./.github/actions/setup-rust
-      - name: Install sccache (trusted pushes only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+      # --------------------------------------------------
+      # Bootstrap Rust environment and dependencies
+      # --------------------------------------------------
+      - name: Bootstrap
+        uses: ./.github/actions/bootstrap
+        with:
+          rust-version: "1.92.0"
+          use-cargo-cache: "true"
+          cache-key-prefix: "rust-starter"
+
+      # --------------------------------------------------
+      # Compiler cache (trusted branch pushes only)
+      # --------------------------------------------------
+      - name: Setup sccache
+        if: >-
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/main' ||
+           github.ref == 'refs/heads/master')
         uses: ./.github/actions/sccache-action
         with:
           version: "0.10.0"
           backend: local
-      - name: Quality gates
+          cache-size: "5G"
+
+      # --------------------------------------------------
+      # Quality gates
+      # --------------------------------------------------
+      - name: Run quality checks
         shell: bash
         run: bash scripts/check.sh
 
+      # --------------------------------------------------
+      # Cache diagnostics
+      # --------------------------------------------------
+      - name: Show sccache statistics
+        if: always() && steps.sccache.outcome != 'skipped'
+        shell: bash
+        run: sccache --show-stats || true
+
+  # ------------------------------------------------------
+  # Release PR convention validation
+  # ------------------------------------------------------
   release-pr-convention:
-    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')
+    name: Validate release PR
+    if: >-
+      github.event_name == 'pull_request' &&
+      startsWith(github.head_ref, 'release/')
+
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+
     permissions:
       contents: read
       pull-requests: read
+
     steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/check-release-pr
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Validate release PR convention
+        uses: ./.github/actions/check-release-pr
